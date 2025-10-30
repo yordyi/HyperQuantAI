@@ -15,6 +15,9 @@ eth-utils>=2.3.0     # 以太坊工具
 msgpack>=1.0.7       # 消息序列化
 web3>=6.11.0         # Web3 支持
 
+# DeepSeek AI 引擎
+openai>=1.0.0        # OpenAI 兼容 API（DeepSeek 使用）
+
 # 数据处理
 ta>=0.11.0  # 技术指标
 pandas-ta>=0.3.14b
