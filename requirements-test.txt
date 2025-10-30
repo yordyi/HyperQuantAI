@@ -1,0 +1,38 @@
+# Testing Dependencies for HyperQuant AI
+# 测试依赖包
+
+# Core testing framework
+pytest==7.4.3
+pytest-cov==4.1.0
+pytest-mock==3.12.0
+pytest-asyncio==0.21.1
+pytest-timeout==2.2.0
+
+# Coverage reporting
+coverage==7.3.2
+coverage[toml]==7.3.2
+
+# Mocking and fixtures
+mock==5.1.0
+faker==20.1.0
+factory-boy==3.3.0
+
+# Test data generation
+hypothesis==6.92.1
+
+# Performance testing
+pytest-benchmark==4.0.0
+
+# Test reporting
+pytest-html==4.1.1
+pytest-json-report==1.5.0
+
+# Code quality
+flake8==6.1.0
+black==23.12.1
+isort==5.13.2
+mypy==1.7.1
+
+# Additional utilities
+freezegun==1.4.0  # Time mocking
+responses==0.24.1  # HTTP mocking
