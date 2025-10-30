@@ -9,6 +9,12 @@ scipy>=1.10.0
 ccxt>=4.0.0
 python-binance>=1.0.19
 
+# Hyperliquid 交易所
+eth-account>=0.10.0  # 以太坊账户和签名
+eth-utils>=2.3.0     # 以太坊工具
+msgpack>=1.0.7       # 消息序列化
+web3>=6.11.0         # Web3 支持
+
 # 数据处理
 ta>=0.11.0  # 技术指标
 pandas-ta>=0.3.14b
