@@ -1,0 +1,139 @@
+# HyperQuant AI - 配置文件
+
+# 交易所配置
+exchange:
+  name: "binance"  # binance, okx, bybit等
+  api_key: "${EXCHANGE_API_KEY}"
+  api_secret: "${EXCHANGE_API_SECRET}"
+  testnet: true  # 是否使用测试网
+
+# 交易配置
+trading:
+  symbols:
+    - "BTC/USDT"
+    - "ETH/USDT"
+
+  timeframes:
+    - "1m"
+    - "5m"
+    - "15m"
+    - "1h"
+    - "4h"
+
+  # 仓位管理
+  position:
+    max_positions: 3
+    max_position_size: 0.3  # 单个仓位最大占比
+    leverage: 1  # 杠杆倍数
+
+  # 风险管理
+  risk:
+    max_daily_loss: 0.05  # 最大日损失5%
+    max_drawdown: 0.15  # 最大回撤15%
+    risk_per_trade: 0.02  # 单笔交易风险2%
+    stop_loss_pct: 0.03  # 止损比例3%
+    take_profit_pct: 0.06  # 止盈比例6%
+
+# AI引擎配置
+ai_engine:
+  model_type: "ensemble"  # ensemble, lstm, transformer, reinforcement
+
+  # 特征工程
+  features:
+    technical_indicators: true
+    market_microstructure: true
+    sentiment_analysis: false
+    onchain_metrics: false
+
+  # 模型参数
+  model_params:
+    lookback_period: 100
+    prediction_horizon: 5
+    confidence_threshold: 0.7
+
+  # 训练配置
+  training:
+    retrain_interval: 7  # 天
+    validation_split: 0.2
+    batch_size: 32
+    epochs: 100
+
+# 数据配置
+data:
+  # 历史数据
+  historical:
+    start_date: "2023-01-01"
+    end_date: null  # null表示当前日期
+
+  # 实时数据
+  realtime:
+    update_interval: 60  # 秒
+    websocket_enabled: true
+
+  # 数据存储
+  storage:
+    type: "sqlite"  # sqlite, postgresql, mongodb
+    path: "data/trading.db"
+
+# 策略配置
+strategy:
+  name: "ai_strategy"
+  mode: "live"  # backtest, paper, live
+
+  # 信号过滤
+  filters:
+    min_volume: 1000000  # 最小成交量
+    min_volatility: 0.01  # 最小波动率
+    max_spread: 0.002  # 最大买卖价差
+
+# 回测配置
+backtest:
+  initial_capital: 10000
+  commission: 0.001  # 手续费0.1%
+  slippage: 0.0005  # 滑点0.05%
+
+  # 性能指标
+  metrics:
+    - "total_return"
+    - "sharpe_ratio"
+    - "max_drawdown"
+    - "win_rate"
+    - "profit_factor"
+
+# 监控配置
+monitoring:
+  # 日志
+  logging:
+    level: "INFO"  # DEBUG, INFO, WARNING, ERROR
+    file: "logs/trading.log"
+    max_size: 10  # MB
+    backup_count: 5
+
+  # 告警
+  alerts:
+    enabled: true
+    channels:
+      - "console"
+      - "file"
+      # - "email"
+      # - "telegram"
+
+    # 告警条件
+    conditions:
+      large_drawdown: 0.10  # 回撤超过10%
+      consecutive_losses: 5  # 连续亏损5次
+      abnormal_pnl: 0.20  # 单日盈亏超过20%
+
+  # 仪表板
+  dashboard:
+    enabled: true
+    host: "localhost"
+    port: 8050
+    refresh_interval: 5  # 秒
+
+# 系统配置
+system:
+  timezone: "UTC"
+  max_workers: 4
+  cache_size: 1000
+  debug: false
