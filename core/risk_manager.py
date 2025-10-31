@@ -784,3 +784,342 @@ class RiskManager:
         self.daily_pnl_tracker = None
         self._init_daily_tracker()
         self.logger.info("每日追踪器已重置")
+
+    # ==================== 高级风控功能 ====================
+
+    def calculate_atr_stop_loss(
+        self,
+        exchange_client: Any,
+        symbol: str,
+        entry_price: float,
+        side: str,
+        atr_multiplier: float = 2.0,
+        period: int = 14
+    ) -> float:
+        """
+        基于ATR计算自适应止损价格
+
+        ATR (Average True Range): 平均真实波幅
+        - 衡量市场波动率的指标
+        - 波动大时止损距离放宽,避免被噪音震出
+        - 波动小时止损距离收紧,保护利润
+
+        Args:
+            exchange_client: 交易所客户端
+            symbol: 交易对
+            entry_price: 入场价格
+            side: 方向 ('BUY' or 'SELL')
+            atr_multiplier: ATR倍数(默认2.0)
+            period: ATR计算周期(默认14)
+
+        Returns:
+            止损价格
+        """
+        try:
+            self.logger.info(f"计算ATR止损 - {symbol}, 入场价=${entry_price:.2f}")
+
+            # 1. 获取K线数据
+            market_data = exchange_client.get_market_data(symbol, interval="1h", lookback=period+1)
+            klines = market_data.get('klines', [])
+
+            if len(klines) < period + 1:
+                self.logger.warning(f"K线数据不足,使用固定止损: {len(klines)}/{period+1}")
+                # 降级到固定百分比止损
+                stop_pct = 0.02  # 2%
+                if side.upper() == 'BUY':
+                    return entry_price * (1 - stop_pct)
+                else:
+                    return entry_price * (1 + stop_pct)
+
+            # 2. 计算真实波幅(True Range)
+            true_ranges = []
+            for i in range(1, len(klines)):
+                try:
+                    high = float(klines[i].get('high', 0))
+                    low = float(klines[i].get('low', 0))
+                    prev_close = float(klines[i-1].get('close', 0))
+
+                    if high == 0 or low == 0 or prev_close == 0:
+                        continue
+
+                    # TR = max(H-L, |H-PC|, |L-PC|)
+                    tr = max(
+                        high - low,
+                        abs(high - prev_close),
+                        abs(low - prev_close)
+                    )
+                    true_ranges.append(tr)
+                except (ValueError, TypeError):
+                    continue
+
+            if not true_ranges:
+                self.logger.error("无法计算ATR,使用固定止损")
+                stop_pct = 0.02
+                if side.upper() == 'BUY':
+                    return entry_price * (1 - stop_pct)
+                else:
+                    return entry_price * (1 + stop_pct)
+
+            # 3. 计算ATR (平均真实波幅)
+            atr = sum(true_ranges) / len(true_ranges)
+
+            # 4. 计算止损距离
+            stop_distance = atr * atr_multiplier
+
+            # 5. 计算止损价格
+            if side.upper() == 'BUY':
+                stop_loss = entry_price - stop_distance
+            else:
+                stop_loss = entry_price + stop_distance
+
+            # 6. 计算止损百分比
+            stop_pct = abs(stop_loss - entry_price) / entry_price * 100
+
+            self.logger.info(
+                f"ATR止损计算完成 - {symbol}, "
+                f"ATR={atr:.2f}, "
+                f"距离={stop_distance:.2f}, "
+                f"止损价=${stop_loss:.2f} ({stop_pct:.2f}%)"
+            )
+
+            return stop_loss
+
+        except Exception as e:
+            self.logger.error(f"计算ATR止损失败: {e}", exc_info=True)
+            # 降级到固定止损
+            stop_pct = 0.02
+            if side.upper() == 'BUY':
+                return entry_price * (1 - stop_pct)
+            else:
+                return entry_price * (1 + stop_pct)
+
+    def calculate_risk_score(self, account_state: Dict[str, Any]) -> float:
+        """
+        计算综合风险评分 (0-100)
+
+        评分规则:
+        - 0-30分: 安全 (绿色)
+        - 30-50分: 警告 (黄色)
+        - 50-70分: 危险 (橙色)
+        - 70-100分: 极度危险 (红色)
+
+        评分维度:
+        1. 保证金使用率: 0-30分
+        2. 杠杆倍数: 0-25分
+        3. 最大仓位占比: 0-20分
+        4. 连续亏损: 0-25分
+
+        Args:
+            account_state: 账户状态
+                {
+                    'equity': float,
+                    'margin_used': float,
+                    'positions': list
+                }
+
+        Returns:
+            风险评分 (0=极度安全, 100=极度危险)
+        """
+        try:
+            score = 0.0
+
+            equity = account_state.get('equity', 1)
+            margin_used = account_state.get('margin_used', 0)
+            positions = account_state.get('positions', [])
+
+            # 1. 保证金使用率评分 (0-30分)
+            if equity > 0:
+                margin_usage = (margin_used / equity) * 100
+
+                if margin_usage >= 80:
+                    score += 30
+                elif margin_usage >= 60:
+                    score += 20
+                elif margin_usage >= 40:
+                    score += 10
+                elif margin_usage >= 20:
+                    score += 3
+
+                self.logger.debug(f"保证金使用率: {margin_usage:.1f}%, 得分: +{min(30, score)}")
+
+            # 2. 杠杆倍数评分 (0-25分)
+            if positions and equity > 0:
+                total_exposure = sum(
+                    abs(p.size * p.entry_price)
+                    for p in positions
+                    if hasattr(p, 'size') and hasattr(p, 'entry_price')
+                )
+                leverage = total_exposure / equity if equity > 0 else 0
+
+                if leverage > 10:
+                    score += 25
+                elif leverage > 5:
+                    score += 15
+                elif leverage > 3:
+                    score += 5
+                elif leverage > 2:
+                    score += 2
+
+                self.logger.debug(f"杠杆倍数: {leverage:.1f}x, 总得分: {score:.1f}")
+
+            # 3. 最大仓位占比评分 (0-20分)
+            if positions and equity > 0:
+                position_ratios = []
+                for p in positions:
+                    if hasattr(p, 'size') and hasattr(p, 'entry_price'):
+                        pos_value = abs(p.size * p.entry_price)
+                        ratio = (pos_value / equity) * 100
+                        position_ratios.append(ratio)
+
+                if position_ratios:
+                    largest_position = max(position_ratios)
+
+                    if largest_position > 50:
+                        score += 20
+                    elif largest_position > 30:
+                        score += 12
+                    elif largest_position > 20:
+                        score += 5
+                    elif largest_position > 10:
+                        score += 2
+
+                    self.logger.debug(f"最大仓位: {largest_position:.1f}%, 总得分: {score:.1f}")
+
+            # 4. 连续亏损评分 (0-25分)
+            consecutive_losses = 0
+            if self.daily_pnl_tracker:
+                consecutive_losses = self.daily_pnl_tracker.loss_count
+
+            if consecutive_losses >= 5:
+                score += 25
+            elif consecutive_losses >= 3:
+                score += 15
+            elif consecutive_losses >= 2:
+                score += 8
+            elif consecutive_losses >= 1:
+                score += 3
+
+            self.logger.debug(f"连续亏损: {consecutive_losses}次, 总得分: {score:.1f}")
+
+            # 限制在0-100范围
+            final_score = min(max(score, 0.0), 100.0)
+
+            # 根据评分判断风险等级
+            if final_score >= 70:
+                risk_level = "极度危险"
+            elif final_score >= 50:
+                risk_level = "危险"
+            elif final_score >= 30:
+                risk_level = "警告"
+            else:
+                risk_level = "安全"
+
+            self.logger.info(f"风险评分: {final_score:.1f}/100 ({risk_level})")
+
+            return final_score
+
+        except Exception as e:
+            self.logger.error(f"计算风险评分失败: {e}", exc_info=True)
+            return 50.0  # 返回中等风险
+
+    def get_margin_usage_level(self, account_state: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        获取保证金使用率等级
+
+        返回多级保证金监控信息:
+        - 使用率
+        - 警告等级
+        - 建议操作
+
+        Args:
+            account_state: 账户状态
+
+        Returns:
+            保证金信息字典
+        """
+        try:
+            equity = account_state.get('equity', 0)
+            margin_used = account_state.get('margin_used', 0)
+
+            if equity == 0:
+                return {
+                    'usage_percent': 0,
+                    'level': 'unknown',
+                    'color': 'gray',
+                    'alert': False,
+                    'message': '账户权益为0',
+                    'suggestions': ['请充值账户']
+                }
+
+            usage_percent = (margin_used / equity) * 100
+
+            # 根据使用率确定等级
+            if usage_percent >= 85:
+                level = 'critical'
+                color = 'red'
+                alert = True
+                message = '⚠️ 保证金使用率严重过高,随时可能爆仓!'
+                suggestions = [
+                    '立即减仓或平仓',
+                    '降低杠杆倍数',
+                    '追加保证金'
+                ]
+            elif usage_percent >= 70:
+                level = 'danger'
+                color = 'orange'
+                alert = True
+                message = '⚠️ 保证金使用率过高,风险较大'
+                suggestions = [
+                    '考虑减仓',
+                    '避免开新仓',
+                    '监控清算价格'
+                ]
+            elif usage_percent >= 50:
+                level = 'warning'
+                color = 'yellow'
+                alert = False
+                message = '⚠️ 保证金使用率偏高'
+                suggestions = [
+                    '谨慎开新仓',
+                    '保持足够保证金余额'
+                ]
+            elif usage_percent >= 30:
+                level = 'normal'
+                color = 'blue'
+                alert = False
+                message = '保证金使用率正常'
+                suggestions = []
+            else:
+                level = 'safe'
+                color = 'green'
+                alert = False
+                message = '保证金使用率安全'
+                suggestions = []
+
+            result = {
+                'usage_percent': usage_percent,
+                'equity': equity,
+                'margin_used': margin_used,
+                'free_margin': equity - margin_used,
+                'level': level,
+                'color': color,
+                'alert': alert,
+                'message': message,
+                'suggestions': suggestions
+            }
+
+            if alert:
+                self.logger.warning(f"保证金警报: {message} ({usage_percent:.1f}%)")
+
+            return result
+
+        except Exception as e:
+            self.logger.error(f"获取保证金使用率失败: {e}")
+            return {
+                'usage_percent': 0,
+                'level': 'error',
+                'color': 'gray',
+                'alert': False,
+                'message': '无法计算保证金使用率',
+                'suggestions': []
+            }

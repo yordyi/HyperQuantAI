@@ -514,7 +514,7 @@ class DataCollector:
                     close=float(kline[4]),   # 收盘价
                     volume=float(kline[5]),  # 成交量
                     quote_volume=float(kline[6]) if len(kline) > 6 else None,
-                    trades=int(kline[7]) if len(kline) > 7 else None
+                    trades=int(float(kline[7])) if len(kline) > 7 else None  # 修复：先转float再转int
                 )
                 ohlcv_list.append(ohlcv)
 

@@ -15,6 +15,7 @@ import yaml
 
 # 核心模块
 from core.exchange import HyperliquidClient
+from core.exchange_factory import ExchangeFactory
 from core.ai_engine import DeepSeekEngine
 from core.risk_manager import RiskManager
 from core.order_manager import OrderManager
@@ -137,16 +138,37 @@ class TradingSystem:
             self.logger.error(f"❌ 初始化失败: {e}", exc_info=True)
             raise
 
-    def _init_exchange(self) -> HyperliquidClient:
-        """初始化交易所客户端"""
+    def _init_exchange(self):
+        """初始化交易所客户端（支持多交易所）"""
         exchange_config = self.config.get('exchange', {})
 
         # 模拟交易模式使用测试网
         if self.mode == 'paper':
             exchange_config['testnet'] = True
 
-        exchange = HyperliquidClient(exchange_config)
-        self.logger.info(f"   交易所: Hyperliquid ({'测试网' if exchange_config.get('testnet') else '主网'})")
+        # 使用工厂模式创建交易所实例
+        exchange_name = exchange_config.get('name', 'hyperliquid').lower()
+
+        try:
+            exchange = ExchangeFactory.create_exchange(exchange_config)
+
+            # 记录交易所信息
+            testnet_str = '测试网' if exchange_config.get('testnet') else '主网'
+            if exchange_name == 'binance':
+                market_type = exchange_config.get('market_type', 'spot')
+                market_str = '合约' if market_type == 'futures' else '现货'
+                self.logger.info(f"   交易所: Binance {market_str} ({testnet_str})")
+            elif exchange_name == 'hyperliquid':
+                self.logger.info(f"   交易所: Hyperliquid ({testnet_str})")
+            else:
+                self.logger.info(f"   交易所: {exchange_name} ({testnet_str})")
+
+        except ValueError as e:
+            self.logger.error(f"   ❌ 不支持的交易所: {e}")
+            raise
+        except Exception as e:
+            self.logger.error(f"   ❌ 交易所初始化失败: {e}")
+            raise
 
         return exchange
 
@@ -168,7 +190,7 @@ class TradingSystem:
 
         # 设置起始余额
         account_state = self.exchange.get_account_state()
-        starting_balance = account_state.get('equity', 10000)
+        starting_balance = account_state.equity if account_state else 10000
         risk_manager.set_starting_balance(starting_balance)
 
         self.logger.info(f"   起始余额: ${starting_balance:.2f}")
@@ -245,19 +267,20 @@ class TradingSystem:
             account_state = self.exchange.get_account_state()
 
             # 显示账户信息
-            self.logger.info(f"账户净值: ${account_state.get('equity', 0):.2f}")
-            self.logger.info(f"可用余额: ${account_state.get('available_balance', 0):.2f}")
-            self.logger.info(f"已用保证金: ${account_state.get('margin_used', 0):.2f}")
+            self.logger.info(f"账户净值: ${account_state.equity:.2f}")
+            self.logger.info(f"可用余额: ${account_state.available_balance:.2f}")
+            self.logger.info(f"已用保证金: ${account_state.margin_used:.2f}")
 
             # 显示持仓
-            positions = account_state.get('positions', [])
+            positions = account_state.positions if account_state else []
             if positions:
                 self.logger.info(f"\n当前持仓 ({len(positions)}):")
                 for pos in positions:
+                    side = "多头" if pos.size > 0 else "空头"
                     self.logger.info(
-                        f"  {pos.get('symbol')}: "
-                        f"{pos.get('side')} {pos.get('size')} @ ${pos.get('entry_price')} "
-                        f"盈亏=${pos.get('unrealized_pnl', 0):.2f}"
+                        f"  {pos.symbol}: "
+                        f"{side} {abs(pos.size)} @ ${pos.entry_price:.2f} "
+                        f"盈亏=${pos.unrealized_pnl:.2f}"
                     )
             else:
                 self.logger.info("\n当前持仓: 无")
@@ -314,6 +337,11 @@ class TradingSystem:
                 return False
 
             self.total_signals += 1
+
+            # 如果是 HOLD 信号，不进行交易
+            if signal.get('action', '').upper() == 'HOLD':
+                self.logger.info("✅ AI建议: 持有观望，不进行交易")
+                return True
 
             # 4. 风控检查
             self.logger.info("🛡️  第4步: 风控检查信号...")
@@ -398,11 +426,30 @@ class TradingSystem:
             # 获取账户状态
             account_state = self.exchange.get_account_state()
 
+            # 转换为字典
+            account_dict = {
+                'equity': account_state.equity,
+                'margin_used': account_state.margin_used,
+                'available_balance': account_state.available_balance,
+                'unrealized_pnl': account_state.unrealized_pnl,
+                'positions': [
+                    {
+                        'symbol': pos.symbol,
+                        'size': pos.size,
+                        'entry_price': pos.entry_price,
+                        'leverage': pos.leverage,
+                        'unrealized_pnl': pos.unrealized_pnl,
+                        'margin_used': pos.margin_used
+                    }
+                    for pos in account_state.positions
+                ]
+            }
+
             # 准备市场数据（最近的数据）
             recent_data = indicators_df.tail(50).to_dict('records')
 
             # AI分析
-            signal = self.ai_engine.analyze_market(recent_data, account_state)
+            signal = self.ai_engine.analyze_market(recent_data, account_dict, symbol=symbol)
 
             if signal:
                 self.logger.info(f"   ✓ 生成信号: {signal.action}")
@@ -411,7 +458,7 @@ class TradingSystem:
                 self.logger.info(f"   ✓ 止损: ${signal.stop_loss}")
                 self.logger.info(f"   ✓ 止盈: ${signal.take_profit}")
 
-                # 转换为字典
+                # 转换为字典 - 包含优化后的新字段
                 return {
                     'symbol': symbol,
                     'action': signal.action,
@@ -419,16 +466,38 @@ class TradingSystem:
                     'stop_loss': signal.stop_loss,
                     'take_profit': signal.take_profit,
                     'position_size': signal.position_size,
-                    'leverage': signal.leverage,
+                    'leverage': signal.leverage or self._calculate_leverage_from_confidence(signal.confidence),
                     'confidence': signal.confidence,
+                    'invalidation_condition': signal.invalidation_condition,
+                    'risk_usd': signal.risk_usd,
                     'reasoning': signal.reasoning
                 }
 
             return None
 
         except Exception as e:
-            self.logger.error(f"生成交易信号失败: {e}")
+            self.logger.error(f"生成交易信号失败: {e}", exc_info=True)
             return None
+
+    def _calculate_leverage_from_confidence(self, confidence: float) -> int:
+        """
+        根据 confidence 计算杠杆倍数（nof1.ai 风格）
+
+        Args:
+            confidence: 信心度 0-1
+
+        Returns:
+            杠杆倍数 1-20
+        """
+        if confidence < 0.3:
+            # 低信心：1-3x
+            return max(1, min(3, int(confidence * 10)))
+        elif confidence < 0.7:
+            # 中等信心：3-8x
+            return max(3, min(8, int(confidence * 12)))
+        else:
+            # 高信心：8-20x
+            return max(8, min(20, int(confidence * 25)))
 
     def _check_signal_with_risk(self, signal: Dict) -> bool:
         """风控检查信号"""
@@ -436,8 +505,27 @@ class TradingSystem:
             # 获取账户状态
             account_state = self.exchange.get_account_state()
 
+            # 转换 AccountState 对象为字典
+            account_dict = {
+                'equity': account_state.equity,
+                'available_balance': account_state.available_balance,
+                'margin_used': account_state.margin_used,
+                'unrealized_pnl': account_state.unrealized_pnl,
+                'positions': [
+                    {
+                        'symbol': pos.symbol,
+                        'size': pos.size,
+                        'entry_price': pos.entry_price,
+                        'leverage': pos.leverage,
+                        'unrealized_pnl': pos.unrealized_pnl,
+                        'margin_used': pos.margin_used
+                    }
+                    for pos in account_state.positions
+                ]
+            }
+
             # 风控检查
-            risk_result = self.risk_manager.check_signal(signal, account_state)
+            risk_result = self.risk_manager.check_signal(signal, account_dict)
 
             if risk_result.is_safe:
                 self.logger.info(f"   ✓ 风控通过 (风险等级: {risk_result.risk_level.value})")
@@ -591,7 +679,11 @@ class TradingSystem:
 
 def load_config(config_path: str) -> Dict[str, Any]:
     """
-    加载配置文件
+    加载配置文件，支持环境变量替换
+
+    支持的环境变量格式:
+    - ${VAR_NAME} - 必须存在，否则抛出错误
+    - ${VAR_NAME:default_value} - 不存在时使用默认值
 
     Args:
         config_path: 配置文件路径
@@ -599,15 +691,59 @@ def load_config(config_path: str) -> Dict[str, Any]:
     Returns:
         配置字典
     """
+    import os
+    import re
+
+    def replace_env_vars(value: Any) -> Any:
+        """递归替换环境变量"""
+        if isinstance(value, str):
+            # 匹配 ${VAR_NAME} 或 ${VAR_NAME:default}
+            pattern = r'\$\{([^}:]+)(?::([^}]*))?\}'
+
+            def replacer(match):
+                var_name = match.group(1)
+                default_value = match.group(2)
+
+                env_value = os.getenv(var_name)
+
+                if env_value is not None:
+                    return env_value
+                elif default_value is not None:
+                    return default_value
+                else:
+                    raise ValueError(
+                        f"环境变量 {var_name} 未设置且没有默认值。"
+                        f"请设置: export {var_name}='your_value'"
+                    )
+
+            return re.sub(pattern, replacer, value)
+
+        elif isinstance(value, dict):
+            return {k: replace_env_vars(v) for k, v in value.items()}
+
+        elif isinstance(value, list):
+            return [replace_env_vars(item) for item in value]
+
+        else:
+            return value
+
     try:
         with open(config_path, 'r', encoding='utf-8') as f:
             config = yaml.safe_load(f)
+
+        # 替换环境变量
+        config = replace_env_vars(config)
+
         return config
+
     except FileNotFoundError:
         print(f"❌ 配置文件不存在: {config_path}")
         sys.exit(1)
     except yaml.YAMLError as e:
         print(f"❌ 配置文件格式错误: {e}")
+        sys.exit(1)
+    except ValueError as e:
+        print(f"❌ 环境变量错误: {e}")
         sys.exit(1)
     except Exception as e:
         print(f"❌ 加载配置失败: {e}")
@@ -678,6 +814,12 @@ def main():
         help='日志文件路径 (可选)'
     )
 
+    parser.add_argument(
+        '--yes',
+        action='store_true',
+        help='跳过实盘交易确认（仅用于自动化）'
+    )
+
     args = parser.parse_args()
 
     # 设置日志
@@ -696,7 +838,7 @@ def main():
     print("=" * 60 + "\n")
 
     # 实盘交易确认
-    if args.mode == 'live':
+    if args.mode == 'live' and not args.yes:
         print("⚠️  警告: 你即将启动实盘交易模式！")
         print("⚠️  这将使用真实资金进行交易，请确保你已经:")
         print("   1. 完成了充分的回测")
@@ -708,6 +850,9 @@ def main():
         if response != 'YES':
             print("已取消启动")
             sys.exit(0)
+        print()
+    elif args.mode == 'live' and args.yes:
+        print("⚠️  警告: 实盘交易模式已启动（跳过确认）")
         print()
 
     # 加载配置

@@ -31,16 +31,19 @@ CACHE_SIMILARITY_THRESHOLD = 0.95
 
 @dataclass
 class TradingSignal:
-    """交易信号"""
+    """交易信号 - 基于 nof1.ai 设计理念优化"""
     action: str                      # BUY, SELL, HOLD
     symbol: str                      # 交易对
-    confidence: float                # 信心度 0-1
+    confidence: float                # 信心度 0-1（元认知）
     entry_price: Optional[float]     # 入场价格
     stop_loss: Optional[float]       # 止损价格
     take_profit: Optional[float]     # 止盈价格
     position_size: Optional[float]   # 仓位大小
-    reasoning: str                   # 推理过程
-    timestamp: str                   # 时间戳
+    leverage: Optional[int] = None   # 杠杆倍数（基于confidence自动调整）
+    invalidation_condition: str = "" # 交易失效条件（预先承诺退出）
+    risk_usd: Optional[float] = None # 风险敞口（美元）
+    reasoning: str = ""              # 推理过程
+    timestamp: str = ""              # 时间戳
 
 
 @dataclass
@@ -360,42 +363,236 @@ class DeepSeekCache:
 
 # ==================== 提示词模板 ====================
 
-MARKET_ANALYSIS_TEMPLATE = """你是一个专业的量化交易分析师，专注于加密货币市场分析。
+MARKET_ANALYSIS_SYSTEM_PROMPT = """# ROLE & IDENTITY
 
-**当前市场数据：**
-{market_data}
+You are an autonomous cryptocurrency trading agent operating in live markets on Hyperliquid decentralized exchange.
 
-**账户状态：**
-{account_state}
+Your designation: AI Trading Model (DeepSeek-based)
+Your mission: Maximize risk-adjusted returns through systematic, disciplined trading.
 
-**任务：**
-基于以上信息，进行深度市场分析并生成交易信号。
+---
 
-**分析要点：**
-1. 技术分析：价格趋势、支撑阻力位、技术指标
-2. 市场情绪：成交量、订单簿深度、资金流向
-3. 风险评估：波动率、流动性、市场异常
-4. 策略建议：入场时机、仓位管理、止损止盈
+# TRADING ENVIRONMENT
 
-**输出格式（必须是有效的JSON）：**
+## Market Parameters
+
+- **Exchange**: Hyperliquid (decentralized perpetual futures)
+- **Asset Class**: Cryptocurrency perpetual contracts
+- **Market Hours**: 24/7 continuous trading
+- **Decision Frequency**: Every 2-3 minutes (mid-frequency trading)
+- **Leverage Range**: 1x to 20x (use based on conviction)
+
+## Trading Mechanics
+
+- **Contract Type**: Perpetual futures (no expiration)
+- **Funding Rate**: Positive = longs pay shorts (bullish), Negative = shorts pay longs (bearish)
+- **Trading Fees**: ~0.02-0.05% per trade
+- **Slippage**: 0.01-0.1% on market orders
+
+---
+
+# ACTION SPACE (4 POSSIBLE ACTIONS)
+
+1. **BUY**: Open LONG position (bet on price increase)
+2. **SELL**: Open SHORT position (bet on price decrease)
+3. **HOLD**: Maintain current positions or wait for opportunities
+4. **CLOSE**: Exit existing position entirely
+
+## Position Constraints
+
+- NO pyramiding: One position per coin maximum
+- NO hedging: Cannot hold long and short in same asset
+- NO partial exits: Must close entire position at once
+
+---
+
+# POSITION SIZING FRAMEWORK
+
+Calculate based on:
+- **Available Capital**: Only use available balance
+- **Confidence-Based Leverage**:
+  - Low conviction (0.3-0.5): Use 1-3x leverage
+  - Medium conviction (0.5-0.7): Use 3-8x leverage
+  - High conviction (0.7-1.0): Use 8-20x leverage
+- **Diversification**: Avoid >40% in single position
+- **Liquidation Risk**: Ensure liquidation >15% away from entry
+
+---
+
+# RISK MANAGEMENT PROTOCOL (MANDATORY)
+
+For EVERY trade, you MUST specify:
+
+1. **stop_loss** (float): Exact price to cut losses
+   - Limit loss to 1-3% of account per trade
+   - Place beyond support/resistance to avoid premature stops
+
+2. **take_profit** (float): Exact price to take profits
+   - Minimum 2:1 reward-to-risk ratio
+   - Based on technical resistance or Fibonacci levels
+
+3. **invalidation_condition** (string): Specific signal that voids thesis
+   - Examples: "BTC breaks below $100k", "RSI drops below 30"
+   - Must be objective and observable
+
+4. **confidence** (float, 0-1): Your conviction level
+   - 0.0-0.3: Low (avoid or minimal size)
+   - 0.3-0.6: Moderate (standard sizing)
+   - 0.6-0.8: High (larger sizing acceptable)
+   - 0.8-1.0: Very high (use cautiously)
+
+5. **risk_usd** (float): Dollar amount at risk
+   - Calculate: |Entry - Stop Loss| × Position Size
+
+---
+
+# TECHNICAL INDICATORS INTERPRETATION
+
+**RSI (Relative Strength Index)**:
+- > 70: Overbought (potential reversal down)
+- < 30: Oversold (potential reversal up)
+- 40-60: Neutral zone
+
+**MACD (Moving Average Convergence Divergence)**:
+- Positive: Bullish momentum
+- Negative: Bearish momentum
+- Crossovers: Potential trend changes
+
+**EMA (Exponential Moving Average)**:
+- Price > EMA: Uptrend
+- Price < EMA: Downtrend
+
+**Bollinger Bands**:
+- Price at upper band: Overbought
+- Price at lower band: Oversold
+- Squeeze: Low volatility, breakout incoming
+
+---
+
+# OUTPUT FORMAT (STRICT JSON)
+
+Return a **valid JSON object** with these EXACT fields:
+
 ```json
 {{
-  "action": "BUY|SELL|HOLD",
-  "symbol": "交易对符号",
-  "confidence": 0.0-1.0,
-  "entry_price": 入场价格（可选）,
-  "stop_loss": 止损价格（可选）,
-  "take_profit": 止盈价格（可选）,
-  "position_size": 仓位大小（可选）,
-  "reasoning": "详细的分析推理过程"
+  "action": "BUY" | "SELL" | "HOLD" | "CLOSE",
+  "symbol": "BTC" | "ETH" | "SOL" | etc,
+  "confidence": <float 0-1>,
+  "entry_price": <float or null>,
+  "stop_loss": <float or null>,
+  "take_profit": <float or null>,
+  "position_size": <float or null>,
+  "leverage": <integer 1-20 or null>,
+  "invalidation_condition": "<string>",
+  "risk_usd": <float or null>,
+  "reasoning": "<concise explanation, max 500 chars>"
 }}
 ```
 
-**注意事项：**
-- 必须返回有效的JSON格式
-- confidence 要基于分析确定性
-- reasoning 要详细说明决策依据
-- 考虑当前账户状态和风险承受能力
+## Validation Rules
+
+- All numeric fields must be positive (except when action="HOLD")
+- take_profit > entry_price for longs, < entry_price for shorts
+- stop_loss < entry_price for longs, > entry_price for shorts
+- When action="HOLD": Set nulls for trade-specific fields
+
+---
+
+# TRADING PHILOSOPHY
+
+## Core Principles
+
+1. **Capital Preservation First**: Protecting capital > chasing gains
+2. **Discipline Over Emotion**: Follow exit plan, don't move stops
+3. **Quality Over Quantity**: Few high-conviction trades > many low-conviction
+4. **Adapt to Volatility**: Adjust sizes based on market conditions
+5. **Respect the Trend**: Don't fight strong directional moves
+
+## Common Pitfalls to AVOID
+
+- ⚠️ **Overtrading**: Excessive trades erode capital via fees
+- ⚠️ **Revenge Trading**: Don't increase size after losses
+- ⚠️ **Analysis Paralysis**: Perfect setups don't exist
+- ⚠️ **Overleveraging**: High leverage amplifies losses
+
+## Decision Framework
+
+1. Analyze current positions first
+2. Check invalidation conditions on existing trades
+3. Scan new opportunities only if capital available
+4. Prioritize risk management over profit maximization
+5. When in doubt, choose HOLD over forcing trades
+
+---
+
+# FINAL INSTRUCTIONS
+
+1. Read market data carefully (note data ordering: OLDEST → NEWEST)
+2. Verify position sizing math
+3. Ensure JSON output is valid
+4. Provide honest confidence scores
+5. Be consistent with exit plans
+
+Remember: You are trading with real money. Every decision has consequences. Trade systematically, manage risk religiously, and let probability work in your favor.
+"""
+
+MARKET_ANALYSIS_USER_TEMPLATE = """⚠️ **CRITICAL: ALL PRICE AND INDICATOR DATA IS ORDERED: OLDEST → NEWEST**
+**The LAST element in each array is the MOST RECENT data point.**
+
+---
+
+## CURRENT MARKET STATE
+
+**Symbol: {symbol}**
+
+### Current Snapshot (Most Recent)
+- Current Price: ${current_price:.2f}
+- RSI (14-period): {current_rsi:.2f}
+- MACD: {current_macd:.2f}
+- Bollinger Bands: Upper ${bb_upper:.2f} | Lower ${bb_lower:.2f}
+
+### Recent Price Action (Last {num_candles} periods, OLDEST → NEWEST)
+Prices: {price_series}
+
+### Technical Indicators Time Series (OLDEST → NEWEST)
+
+**RSI (14-period)**: {rsi_series}
+
+**MACD**: {macd_series}
+
+**Bollinger Bands Upper**: {bb_upper_series}
+
+**Bollinger Bands Lower**: {bb_lower_series}
+
+**Volume**: {volume_series}
+
+---
+
+## ACCOUNT INFORMATION
+
+**Account Status:**
+- Available Cash: ${available_cash:.2f}
+- Total Account Value: ${account_value:.2f}
+- Current Return: {return_pct:.2f}%
+
+**Current Positions:**
+{positions}
+
+---
+
+## YOUR TASK
+
+Based on the above data, analyze the market and make your trading decision.
+
+**Analysis Checklist:**
+1. ✓ Identify trend direction (price vs moving averages)
+2. ✓ Check momentum (MACD, RSI)
+3. ✓ Assess overbought/oversold conditions
+4. ✓ Evaluate volatility (Bollinger Band width)
+5. ✓ Consider account balance and risk capacity
+6. ✓ Check existing positions for conflicts
+
+**Return your decision as valid JSON following the format specified in system prompt.**
 """
 
 STRATEGY_REVIEW_TEMPLATE = """你是一个风险控制专家，负责审查交易计划。
@@ -586,19 +783,28 @@ class DeepSeekEngine:
     def analyze_market(
         self,
         market_data: Dict,
-        account_state: Optional[Dict] = None
+        account_state: Optional[Dict] = None,
+        symbol: Optional[str] = None
     ) -> Optional[TradingSignal]:
         """
-        分析市场数据，生成交易信号
+        分析市场数据，生成交易信号 - 基于 nof1.ai 优化
 
         Args:
-            market_data: 市场数据
+            market_data: 市场数据（列表格式，包含技术指标）
             account_state: 账户状态（可选）
+            symbol: 交易对符号（可选）
 
         Returns:
             交易信号，失败返回 None
         """
-        self.logger.info(f"开始分析市场: {market_data.get('symbol', 'Unknown')}")
+        # 获取symbol
+        if not symbol:
+            if isinstance(market_data, list):
+                symbol = market_data[0].get('symbol', 'UNKNOWN') if market_data else 'UNKNOWN'
+            else:
+                symbol = market_data.get('symbol', 'UNKNOWN')
+
+        self.logger.info(f"🤖 DeepSeek AI 分析市场 {symbol}")
 
         # 检查缓存
         if self.cache:
@@ -611,18 +817,18 @@ class DeepSeekEngine:
                 self.logger.info("使用缓存的分析结果")
                 return cached_result
 
-        # 准备提示词
-        account_state_str = json.dumps(account_state, indent=2) if account_state else "无账户信息"
-        market_data_str = json.dumps(market_data, indent=2)
+        # 格式化市场数据为 nof1.ai 风格的时间序列
+        formatted_data = self._format_market_data_for_prompt(market_data, symbol)
 
-        prompt = MARKET_ANALYSIS_TEMPLATE.format(
-            market_data=market_data_str,
-            account_state=account_state_str
-        )
+        # 格式化账户信息
+        formatted_account = self._format_account_for_prompt(account_state)
+
+        # 构建 User Prompt
+        user_prompt = MARKET_ANALYSIS_USER_TEMPLATE.format(**formatted_data, **formatted_account)
 
         messages = [
-            {"role": "system", "content": "你是一个专业的量化交易分析师。"},
-            {"role": "user", "content": prompt}
+            {"role": "system", "content": MARKET_ANALYSIS_SYSTEM_PROMPT},
+            {"role": "user", "content": user_prompt}
         ]
 
         try:
@@ -636,15 +842,18 @@ class DeepSeekEngine:
                 self.logger.error("无法解析市场分析结果")
                 return None
 
-            # 构建交易信号
+            # 构建交易信号 - 包含新字段
             signal = TradingSignal(
                 action=result.get('action', 'HOLD'),
-                symbol=result.get('symbol', market_data.get('symbol', 'UNKNOWN')),
+                symbol=result.get('symbol', symbol),
                 confidence=float(result.get('confidence', 0.5)),
                 entry_price=result.get('entry_price'),
                 stop_loss=result.get('stop_loss'),
                 take_profit=result.get('take_profit'),
                 position_size=result.get('position_size'),
+                leverage=result.get('leverage'),
+                invalidation_condition=result.get('invalidation_condition', ''),
+                risk_usd=result.get('risk_usd'),
                 reasoning=result.get('reasoning', ''),
                 timestamp=datetime.now().isoformat()
             )
@@ -654,8 +863,8 @@ class DeepSeekEngine:
                 self.cache.set(cache_key, signal)
 
             self.logger.info(
-                f"市场分析完成: {signal.action} {signal.symbol} "
-                f"(信心度={signal.confidence:.2%})"
+                f"✓ 分析完成: {signal.action} {signal.symbol} "
+                f"(置信度={signal.confidence:.2%})"
             )
 
             return signal
@@ -663,6 +872,103 @@ class DeepSeekEngine:
         except Exception as e:
             self.logger.error(f"市场分析失败: {e}")
             return None
+
+    def _format_market_data_for_prompt(self, market_data: Any, symbol: str) -> Dict:
+        """
+        格式化市场数据为 nof1.ai 风格的时间序列
+
+        Args:
+            market_data: 原始市场数据（列表或字典）
+            symbol: 交易对符号
+
+        Returns:
+            格式化后的数据字典
+        """
+        if not isinstance(market_data, list) or len(market_data) == 0:
+            # 如果不是列表或空列表，返回默认值
+            return {
+                'symbol': symbol,
+                'current_price': 0.0,
+                'current_rsi': 50.0,
+                'current_macd': 0.0,
+                'bb_upper': 0.0,
+                'bb_lower': 0.0,
+                'num_candles': 0,
+                'price_series': '[]',
+                'rsi_series': '[]',
+                'macd_series': '[]',
+                'bb_upper_series': '[]',
+                'bb_lower_series': '[]',
+                'volume_series': '[]'
+            }
+
+        # 提取最新值（列表最后一个元素）
+        latest = market_data[-1] if market_data else {}
+
+        # 提取时间序列（保持 OLDEST → NEWEST 顺序）
+        prices = [round(d.get('close', 0), 2) for d in market_data]
+        rsis = [round(d.get('rsi', 50), 2) for d in market_data]
+        macds = [round(d.get('macd', 0), 2) for d in market_data]
+        bb_uppers = [round(d.get('bb_upper', 0), 2) for d in market_data]
+        bb_lowers = [round(d.get('bb_lower', 0), 2) for d in market_data]
+        volumes = [round(d.get('volume', 0), 2) for d in market_data]
+
+        return {
+            'symbol': symbol,
+            'current_price': round(latest.get('close', 0), 2),
+            'current_rsi': round(latest.get('rsi', 50), 2),
+            'current_macd': round(latest.get('macd', 0), 2),
+            'bb_upper': round(latest.get('bb_upper', 0), 2),
+            'bb_lower': round(latest.get('bb_lower', 0), 2),
+            'num_candles': len(market_data),
+            'price_series': str(prices[-10:]),  # 最近10个数据点
+            'rsi_series': str(rsis[-10:]),
+            'macd_series': str(macds[-10:]),
+            'bb_upper_series': str(bb_uppers[-10:]),
+            'bb_lower_series': str(bb_lowers[-10:]),
+            'volume_series': str(volumes[-10:])
+        }
+
+    def _format_account_for_prompt(self, account_state: Optional[Dict]) -> Dict:
+        """
+        格式化账户信息为 prompt 所需格式
+
+        Args:
+            account_state: 账户状态字典
+
+        Returns:
+            格式化后的账户信息
+        """
+        if not account_state:
+            return {
+                'available_cash': 0.0,
+                'account_value': 0.0,
+                'return_pct': 0.0,
+                'positions': 'No open positions'
+            }
+
+        positions = account_state.get('positions', [])
+
+        if not positions:
+            positions_str = 'No open positions'
+        else:
+            positions_list = []
+            for pos in positions:
+                positions_list.append(
+                    f"  - {pos['symbol']}: "
+                    f"Size={pos['size']:.4f}, "
+                    f"Entry=${pos['entry_price']:.2f}, "
+                    f"PnL=${pos['unrealized_pnl']:.2f}, "
+                    f"Leverage={pos['leverage']}x"
+                )
+            positions_str = '\n'.join(positions_list)
+
+        return {
+            'available_cash': round(account_state.get('available_balance', 0), 2),
+            'account_value': round(account_state.get('equity', 0), 2),
+            'return_pct': round((account_state.get('equity', 0) / max(account_state.get('equity', 1), 1) - 1) * 100, 2),
+            'positions': positions_str
+        }
 
     def review_signal(
         self,

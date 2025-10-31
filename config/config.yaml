@@ -1,17 +1,32 @@
-# HyperQuant AI - 配置文件
+# HyperQuant AI - Binance 配置模板
 
-# 交易所配置
+# ==================== 交易所配置 ====================
 exchange:
-  name: "binance"  # binance, okx, bybit等
-  api_key: "${EXCHANGE_API_KEY}"
-  api_secret: "${EXCHANGE_API_SECRET}"
-  testnet: true  # 是否使用测试网
+  # 交易所选择
+  name: "binance"  # hyperliquid, binance
 
-# 交易配置
+  # Binance 认证配置
+  api_key: "${BINANCE_API_KEY:test_api_key_placeholder}"  # 从环境变量读取
+  api_secret: "${BINANCE_API_SECRET:test_api_secret_placeholder}"  # 从环境变量读取
+
+  # 市场类型
+  market_type: "futures"  # spot=现货, futures=U本位合约
+
+  # 测试网/主网
+  testnet: false  # true=测试网, false=主网 ⚠️ 当前使用真实资金！
+
+  # ⚠️ 安全提示：
+  # 1. 不要将 API Key 和 Secret 直接写在配置文件中
+  # 2. 使用环境变量：export BINANCE_API_KEY="your_key"
+  # 3. 或使用 .env 文件（确保 .env 在 .gitignore 中）
+
+# ==================== 交易配置 ====================
 trading:
+  # Binance 交易对格式（完整符号）
   symbols:
-    - "BTC/USDT"
-    - "ETH/USDT"
+    - "BTCUSDT"   # BTC/USDT
+    - "ETHUSDT"   # ETH/USDT
+    - "SOLUSDT"   # SOL/USDT（可选）
 
   timeframes:
     - "1m"
@@ -23,20 +38,85 @@ trading:
   # 仓位管理
   position:
     max_positions: 3
-    max_position_size: 0.3  # 单个仓位最大占比
-    leverage: 1  # 杠杆倍数
+    max_position_size: 0.3  # 单个仓位最大占比 30%
+    leverage: 10  # 杠杆倍数（仅合约有效）
 
   # 风险管理
   risk:
-    max_daily_loss: 0.05  # 最大日损失5%
-    max_drawdown: 0.15  # 最大回撤15%
-    risk_per_trade: 0.02  # 单笔交易风险2%
-    stop_loss_pct: 0.03  # 止损比例3%
-    take_profit_pct: 0.06  # 止盈比例6%
+    max_daily_loss: 0.05  # 最大日损失 5%
+    max_drawdown: 0.15  # 最大回撤 15%
+    risk_per_trade: 0.02  # 单笔交易风险 2%
+    stop_loss_pct: 0.03  # 止损比例 3%
+    take_profit_pct: 0.06  # 止盈比例 6%
 
-# AI引擎配置
+    # ATR 自适应止损
+    use_adaptive_stops: true
+    atr_multiplier: 2.0
+    atr_period: 14
+
+    # 保证金监控阈值
+    margin_critical: 85
+    margin_danger: 70
+    margin_warning: 50
+    margin_normal: 30
+
+    # 风险评分
+    risk_score_enabled: true
+    risk_score_threshold: 70
+
+  # 高级策略配置
+  advanced_strategies:
+    # 试仓策略
+    test_position:
+      enabled: true
+      test_percentage: 3.0
+      test_duration_minutes: 10
+      profit_threshold: 2.0
+      loss_threshold: -1.0
+
+    # 分批加仓
+    scale_in:
+      enabled: true
+      levels:
+        - percentage: 30
+          pullback: 2
+        - percentage: 30
+          pullback: 4
+        - percentage: 20
+          pullback: 6
+        - percentage: 20
+          pullback: 8
+      max_scale_in_times: 4
+
+    # 分批止盈
+    take_profit:
+      enabled: true
+      levels:
+        - percentage: 25
+          gain: 5
+        - percentage: 30
+          gain: 10
+        - percentage: 25
+          gain: 15
+        - percentage: 20
+          gain: 20
+
+    # 追踪止损
+    trailing_stop:
+      enabled: true
+      trailing_distance: 3.0
+      activation_gain: 5.0
+      use_dynamic_distance: true
+
+# ==================== AI 引擎配置 ====================
 ai_engine:
-  model_type: "ensemble"  # ensemble, lstm, transformer, reinforcement
+  # DeepSeek API 配置
+  api_key: "${DEEPSEEK_API_KEY:sk-a74a12e7f6b14c9a8356d823bb61a490}"
+  model: "deepseek-chat"
+  temperature: 0.7
+  enable_cache: true
+
+  model_type: "ensemble"
 
   # 特征工程
   features:
@@ -53,46 +133,41 @@ ai_engine:
 
   # 训练配置
   training:
-    retrain_interval: 7  # 天
+    retrain_interval: 7
     validation_split: 0.2
     batch_size: 32
     epochs: 100
 
-# 数据配置
+# ==================== 数据配置 ====================
 data:
-  # 历史数据
   historical:
     start_date: "2023-01-01"
-    end_date: null  # null表示当前日期
+    end_date: null
 
-  # 实时数据
   realtime:
-    update_interval: 60  # 秒
+    update_interval: 60
     websocket_enabled: true
 
-  # 数据存储
   storage:
-    type: "sqlite"  # sqlite, postgresql, mongodb
+    type: "sqlite"
     path: "data/trading.db"
 
-# 策略配置
+# ==================== 策略配置 ====================
 strategy:
   name: "ai_strategy"
-  mode: "live"  # backtest, paper, live
+  mode: "live"
 
-  # 信号过滤
   filters:
-    min_volume: 1000000  # 最小成交量
-    min_volatility: 0.01  # 最小波动率
-    max_spread: 0.002  # 最大买卖价差
+    min_volume: 1000000
+    min_volatility: 0.01
+    max_spread: 0.002
 
-# 回测配置
+# ==================== 回测配置 ====================
 backtest:
   initial_capital: 10000
-  commission: 0.001  # 手续费0.1%
-  slippage: 0.0005  # 滑点0.05%
+  commission: 0.0004  # Binance 合约手续费 0.04%
+  slippage: 0.0005
 
-  # 性能指标
   metrics:
     - "total_return"
     - "sharpe_ratio"
@@ -100,38 +175,32 @@ backtest:
     - "win_rate"
     - "profit_factor"
 
-# 监控配置
+# ==================== 监控配置 ====================
 monitoring:
-  # 日志
   logging:
-    level: "INFO"  # DEBUG, INFO, WARNING, ERROR
+    level: "INFO"
     file: "logs/trading.log"
-    max_size: 10  # MB
+    max_size: 10
     backup_count: 5
 
-  # 告警
   alerts:
     enabled: true
     channels:
       - "console"
       - "file"
-      # - "email"
-      # - "telegram"
 
-    # 告警条件
     conditions:
-      large_drawdown: 0.10  # 回撤超过10%
-      consecutive_losses: 5  # 连续亏损5次
-      abnormal_pnl: 0.20  # 单日盈亏超过20%
+      large_drawdown: 0.10
+      consecutive_losses: 5
+      abnormal_pnl: 0.20
 
-  # 仪表板
   dashboard:
     enabled: true
     host: "localhost"
     port: 8050
-    refresh_interval: 5  # 秒
+    refresh_interval: 5
 
-# 系统配置
+# ==================== 系统配置 ====================
 system:
   timezone: "UTC"
   max_workers: 4

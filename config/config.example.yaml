@@ -1,0 +1,221 @@
+# HyperQuant AI - 配置文件示例
+# 使用说明：
+# 1. 复制此文件为 config.yaml
+# 2. 替换所有占位符（YOUR_*_HERE）为实际值
+# 3. 根据需要调整各项参数
+
+# 交易所配置
+exchange:
+  name: "binance"  # hyperliquid, binance, okx, bybit等
+
+  # ⚠️ 重要：不同交易所使用不同的认证方式！
+
+  # ===== Hyperliquid 配置（去中心化交易所）=====
+  # Hyperliquid 使用以太坊私钥认证，不使用 API Key/Secret
+  # 如果选择 Hyperliquid，使用以下配置：
+  # name: "hyperliquid"
+  # private_key: "${HYPERLIQUID_PRIVATE_KEY}"  # 以太坊私钥（0x开头的66位字符）
+  # testnet: true
+  #
+  # 获取私钥方式：
+  # 1. 从 MetaMask 导出：账户详情 → 导出私钥
+  # 2. 生成新钱包：python3 scripts/generate_testnet_wallet.py
+  # 详见：TESTNET_SETUP_GUIDE.md
+
+  # ===== 传统中心化交易所配置（Binance, OKX, Bybit等）=====
+  # 这些交易所使用 API Key/Secret 认证
+  api_key: "YOUR_API_KEY_HERE"  # 从交易所网站获取
+  api_secret: "YOUR_API_SECRET_HERE"  # 从交易所网站获取
+  testnet: true  # 是否使用测试网（建议先用测试网测试）
+
+# 交易配置
+trading:
+  symbols:
+    - "BTC/USDT"
+    - "ETH/USDT"
+
+  timeframes:
+    - "1m"
+    - "5m"
+    - "15m"
+    - "1h"
+    - "4h"
+
+  # 仓位管理
+  position:
+    max_positions: 3
+    max_position_size: 0.3  # 单个仓位最大占比
+    leverage: 1  # 杠杆倍数
+
+  # 风险管理
+  risk:
+    max_daily_loss: 0.05  # 最大日损失5%
+    max_drawdown: 0.15  # 最大回撤15%
+    risk_per_trade: 0.02  # 单笔交易风险2%
+    stop_loss_pct: 0.03  # 止损比例3%
+    take_profit_pct: 0.06  # 止盈比例6%
+
+    # ATR自适应止损
+    use_adaptive_stops: true  # 启用ATR止损
+    atr_multiplier: 2.0  # ATR倍数（波动越大止损越宽）
+    atr_period: 14  # ATR计算周期
+
+    # 保证金监控阈值
+    margin_critical: 85  # 严重警报阈值（%）
+    margin_danger: 70  # 危险警报阈值（%）
+    margin_warning: 50  # 警告阈值（%）
+    margin_normal: 30  # 正常阈值（%）
+
+    # 风险评分
+    risk_score_enabled: true  # 启用风险评分
+    risk_score_threshold: 70  # 风险评分阈值（超过则停止交易）
+
+  # 高级策略配置
+  advanced_strategies:
+    # 试仓策略
+    test_position:
+      enabled: true  # 是否启用试仓
+      test_percentage: 3.0  # 试仓资金比例（%）
+      test_duration_minutes: 10  # 观察时长（分钟）
+      profit_threshold: 2.0  # 盈利阈值（%，达到则继续加仓）
+      loss_threshold: -1.0  # 亏损阈值（%，达到则退出）
+
+    # 分批加仓（金字塔策略）
+    scale_in:
+      enabled: true  # 是否启用分批加仓
+      # 加仓级别配置 [仓位比例%, 回撤幅度%]
+      levels:
+        - percentage: 30  # 第一次加仓：目标仓位的30%
+          pullback: 2     # 回撤2%时触发
+        - percentage: 30  # 第二次加仓：目标仓位的30%
+          pullback: 4     # 回撤4%时触发
+        - percentage: 20  # 第三次加仓：目标仓位的20%
+          pullback: 6     # 回撤6%时触发
+        - percentage: 20  # 第四次加仓：目标仓位的20%
+          pullback: 8     # 回撤8%时触发
+      max_scale_in_times: 4  # 最大加仓次数
+
+    # 分批止盈
+    take_profit:
+      enabled: true  # 是否启用分批止盈
+      # 止盈级别配置 [平仓比例%, 盈利幅度%]
+      levels:
+        - percentage: 25  # 第一次止盈：平掉25%仓位
+          gain: 5         # 盈利5%时触发
+        - percentage: 30  # 第二次止盈：平掉30%仓位
+          gain: 10        # 盈利10%时触发
+        - percentage: 25  # 第三次止盈：平掉25%仓位
+          gain: 15        # 盈利15%时触发
+        - percentage: 20  # 第四次止盈：平掉剩余20%仓位
+          gain: 20        # 盈利20%时触发
+
+    # 追踪止损
+    trailing_stop:
+      enabled: true  # 是否启用追踪止损
+      trailing_distance: 3.0  # 追踪距离（%）
+      activation_gain: 5.0  # 激活盈利阈值（%，达到后启动追踪）
+      use_dynamic_distance: true  # 使用动态追踪距离（根据波动率调整）
+
+# AI引擎配置
+ai_engine:
+  model_type: "ensemble"  # ensemble, lstm, transformer, reinforcement
+
+  # 特征工程
+  features:
+    technical_indicators: true
+    market_microstructure: true
+    sentiment_analysis: false
+    onchain_metrics: false
+
+  # 模型参数
+  model_params:
+    lookback_period: 100
+    prediction_horizon: 5
+    confidence_threshold: 0.7
+
+  # 训练配置
+  training:
+    retrain_interval: 7  # 天
+    validation_split: 0.2
+    batch_size: 32
+    epochs: 100
+
+# 数据配置
+data:
+  # 历史数据
+  historical:
+    start_date: "2023-01-01"
+    end_date: null  # null表示当前日期
+
+  # 实时数据
+  realtime:
+    update_interval: 60  # 秒
+    websocket_enabled: true
+
+  # 数据存储
+  storage:
+    type: "sqlite"  # sqlite, postgresql, mongodb
+    path: "data/trading.db"
+
+# 策略配置
+strategy:
+  name: "ai_strategy"
+  mode: "live"  # backtest, paper, live
+
+  # 信号过滤
+  filters:
+    min_volume: 1000000  # 最小成交量
+    min_volatility: 0.01  # 最小波动率
+    max_spread: 0.002  # 最大买卖价差
+
+# 回测配置
+backtest:
+  initial_capital: 10000
+  commission: 0.001  # 手续费0.1%
+  slippage: 0.0005  # 滑点0.05%
+
+  # 性能指标
+  metrics:
+    - "total_return"
+    - "sharpe_ratio"
+    - "max_drawdown"
+    - "win_rate"
+    - "profit_factor"
+
+# 监控配置
+monitoring:
+  # 日志
+  logging:
+    level: "INFO"  # DEBUG, INFO, WARNING, ERROR
+    file: "logs/trading.log"
+    max_size: 10  # MB
+    backup_count: 5
+
+  # 告警
+  alerts:
+    enabled: true
+    channels:
+      - "console"
+      - "file"
+      # - "email"
+      # - "telegram"
+
+    # 告警条件
+    conditions:
+      large_drawdown: 0.10  # 回撤超过10%
+      consecutive_losses: 5  # 连续亏损5次
+      abnormal_pnl: 0.20  # 单日盈亏超过20%
+
+  # 仪表板
+  dashboard:
+    enabled: true
+    host: "localhost"
+    port: 8050
+    refresh_interval: 5  # 秒
+
+# 系统配置
+system:
+  timezone: "UTC"
+  max_workers: 4
+  cache_size: 1000
+  debug: false

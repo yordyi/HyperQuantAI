@@ -461,13 +461,13 @@ class HyperliquidClient:
         try:
             data = self._request(INFO_ENDPOINT, payload)
 
-            # 查找交易对价格
-            meta = self._get_meta()
-            for idx, asset in enumerate(meta.get('universe', [])):
-                if asset.get('name') == symbol:
-                    price = float(data.get(str(idx), 0))
-                    self.logger.debug(f"{symbol} 价格: {price}")
-                    return price
+            # allMids 返回的是字典 {"BTC": "110897.0", "ETH": "3862.75", ...}
+            # 直接使用 symbol 作为键获取价格
+            price_str = data.get(symbol)
+            if price_str:
+                price = float(price_str)
+                self.logger.debug(f"{symbol} 价格: {price}")
+                return price
 
             raise HyperliquidAPIError(f"未找到交易对 {symbol}")
 
@@ -533,6 +533,211 @@ class HyperliquidClient:
         except Exception as e:
             self.logger.error(f"获取市场数据失败: {e}")
             raise HyperliquidAPIError(f"获取市场数据失败: {e}")
+
+    def get_ticker(self, symbol: str) -> Dict:
+        """
+        获取行情数据
+
+        Args:
+            symbol: 交易对符号
+
+        Returns:
+            行情数据字典
+                {
+                    'last': float,           # 最新价
+                    'bid': float,            # 买一价
+                    'ask': float,            # 卖一价
+                    'high_24h': float,       # 24h最高
+                    'low_24h': float,        # 24h最低
+                    'volume_24h': float,     # 24h成交量
+                    'quote_volume_24h': float, # 24h成交额
+                    'change_24h': float      # 24h涨跌幅
+                }
+        """
+        try:
+            self.logger.debug(f"获取 {symbol} 行情数据...")
+
+            # 获取当前价格
+            price = self.get_market_price(symbol)
+
+            # 获取订单簿（用于买卖价）
+            orderbook_payload = {
+                "type": "l2Book",
+                "coin": symbol
+            }
+            orderbook = self._request(INFO_ENDPOINT, orderbook_payload)
+
+            # 提取买卖价
+            levels = orderbook.get('levels', [[]])
+            bid = float(levels[0][0]['px']) if levels and levels[0] else price
+            ask = float(levels[1][0]['px']) if len(levels) > 1 and levels[1] else price
+
+            # 获取24h数据（从元数据）
+            symbol_info = self._get_symbol_info(symbol)
+            if symbol_info:
+                prev_day_px = float(symbol_info.get('prevDayPx', price))
+                change_24h = ((price - prev_day_px) / prev_day_px * 100) if prev_day_px > 0 else 0.0
+                volume_24h = float(symbol_info.get('dayNtlVlm', 0))
+            else:
+                change_24h = 0.0
+                volume_24h = 0.0
+
+            ticker = {
+                'last': price,
+                'bid': bid,
+                'ask': ask,
+                'high_24h': price,  # Hyperliquid API不直接提供，使用当前价
+                'low_24h': price,   # Hyperliquid API不直接提供，使用当前价
+                'volume_24h': volume_24h,
+                'quote_volume_24h': volume_24h * price,
+                'change_24h': change_24h
+            }
+
+            self.logger.debug(f"{symbol} 行情: 价格={price}, 涨跌={change_24h:.2f}%")
+            return ticker
+
+        except Exception as e:
+            self.logger.error(f"获取行情失败 {symbol}: {e}")
+            raise HyperliquidAPIError(f"获取行情失败: {e}")
+
+    def get_orderbook(self, symbol: str, depth: int = 20) -> Dict:
+        """
+        获取订单簿
+
+        Args:
+            symbol: 交易对符号
+            depth: 深度（档位数量）
+
+        Returns:
+            订单簿数据字典
+                {
+                    'bids': [[price, size], ...],  # 买单
+                    'asks': [[price, size], ...]   # 卖单
+                }
+        """
+        try:
+            self.logger.debug(f"获取 {symbol} 订单簿 (深度={depth})...")
+
+            payload = {
+                "type": "l2Book",
+                "coin": symbol
+            }
+
+            data = self._request(INFO_ENDPOINT, payload)
+
+            # 解析订单簿数据
+            levels = data.get('levels', [[], []])
+
+            # 买单（bids）- levels[0]
+            bids = []
+            if levels and len(levels) > 0:
+                for level in levels[0][:depth]:
+                    bids.append([float(level['px']), float(level['sz'])])
+
+            # 卖单（asks）- levels[1]
+            asks = []
+            if len(levels) > 1:
+                for level in levels[1][:depth]:
+                    asks.append([float(level['px']), float(level['sz'])])
+
+            orderbook = {
+                'bids': bids,
+                'asks': asks
+            }
+
+            self.logger.debug(f"{symbol} 订单簿: {len(bids)}档买单, {len(asks)}档卖单")
+            return orderbook
+
+        except Exception as e:
+            self.logger.error(f"获取订单簿失败 {symbol}: {e}")
+            raise HyperliquidAPIError(f"获取订单簿失败: {e}")
+
+    def get_klines(
+        self,
+        symbol: str,
+        interval: str = "1h",
+        limit: int = 500,
+        start_time: Optional[int] = None,
+        end_time: Optional[int] = None
+    ) -> List[List]:
+        """
+        获取K线数据
+
+        Args:
+            symbol: 交易对符号
+            interval: K线周期 (1m, 5m, 15m, 1h, 4h, 1d)
+            limit: 数量限制
+            start_time: 开始时间（毫秒时间戳）
+            end_time: 结束时间（毫秒时间戳）
+
+        Returns:
+            K线数据列表 [[timestamp, open, high, low, close, volume], ...]
+        """
+        try:
+            self.logger.debug(f"获取 {symbol} K线: {interval}, limit={limit}")
+
+            # 计算时间范围
+            if not end_time:
+                end_time = int(time.time() * 1000)
+
+            if not start_time:
+                # 根据interval和limit计算开始时间
+                interval_ms = self._interval_to_ms(interval)
+                start_time = end_time - (limit * interval_ms)
+
+            payload = {
+                "type": "candleSnapshot",
+                "req": {
+                    "coin": symbol,
+                    "interval": interval,
+                    "startTime": start_time,
+                    "endTime": end_time
+                }
+            }
+
+            data = self._request(INFO_ENDPOINT, payload)
+
+            # 解析K线数据
+            klines = []
+            if isinstance(data, list):
+                for candle in data:
+                    # Hyperliquid返回格式: {t: timestamp, o: open, h: high, l: low, c: close, v: volume}
+                    klines.append([
+                        int(candle['t']),          # 时间戳
+                        float(candle['o']),        # 开盘价
+                        float(candle['h']),        # 最高价
+                        float(candle['l']),        # 最低价
+                        float(candle['c']),        # 收盘价
+                        float(candle['v']),        # 成交量
+                        float(candle['v']) * float(candle['c']),  # 成交额（估算）
+                        0  # 交易次数（Hyperliquid不提供）
+                    ])
+
+            self.logger.debug(f"{symbol} 获取到 {len(klines)} 条K线")
+            return klines
+
+        except Exception as e:
+            self.logger.error(f"获取K线失败 {symbol}: {e}")
+            raise HyperliquidAPIError(f"获取K线失败: {e}")
+
+    def _interval_to_ms(self, interval: str) -> int:
+        """将时间周期转换为毫秒"""
+        intervals = {
+            '1m': 60 * 1000,
+            '5m': 5 * 60 * 1000,
+            '15m': 15 * 60 * 1000,
+            '30m': 30 * 60 * 1000,
+            '1h': 60 * 60 * 1000,
+            '2h': 2 * 60 * 60 * 1000,
+            '4h': 4 * 60 * 60 * 1000,
+            '6h': 6 * 60 * 60 * 1000,
+            '8h': 8 * 60 * 60 * 1000,
+            '12h': 12 * 60 * 60 * 1000,
+            '1d': 24 * 60 * 60 * 1000,
+            '3d': 3 * 24 * 60 * 60 * 1000,
+            '1w': 7 * 24 * 60 * 60 * 1000,
+        }
+        return intervals.get(interval, 60 * 60 * 1000)  # 默认1小时
 
     # ==================== 订单管理 ====================
 

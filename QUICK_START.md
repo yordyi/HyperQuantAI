@@ -63,6 +63,45 @@ risk:
 
 ---
 
+## 🎉 新功能速览 (v1.1.0)
+
+### 7大高级策略已集成！
+
+本版本基于Hyperliquid Trading Skill新增7大专业交易策略：
+
+#### 仓位管理策略
+1. **试仓策略** - 3%资金试探，盈利后加仓
+2. **分批加仓** - 回撤时金字塔加仓降低成本
+3. **分批止盈** - 阶梯式止盈锁定利润
+4. **追踪止损** - 动态跟随价格保护浮盈
+
+#### 风险管理功能
+5. **ATR自适应止损** - 波动率智能止损
+6. **综合风险评分** - 0-100分实时风险监控
+7. **保证金多级监控** - 5级保证金预警系统
+
+**详细文档**: 查看 `ADVANCED_STRATEGIES_GUIDE.md`
+
+**快速启用**:
+```yaml
+# config/config.yaml
+trading:
+  advanced_strategies:
+    test_position:
+      enabled: true  # 启用试仓
+    scale_in:
+      enabled: true  # 启用分批加仓
+    take_profit:
+      enabled: true  # 启用分批止盈
+    trailing_stop:
+      enabled: true  # 启用追踪止损
+  risk:
+    use_adaptive_stops: true  # 启用ATR止损
+    risk_score_enabled: true  # 启用风险评分
+```
+
+---
+
 ## 📖 详细使用指南
 
 ### 第一次使用 - 推荐流程

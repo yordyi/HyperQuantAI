@@ -22,9 +22,32 @@ class PositionSide(Enum):
 
 class PositionStatus(Enum):
     """仓位状态"""
+    TESTING = "testing"     # 试仓中
     OPEN = "open"           # 开仓
     CLOSING = "closing"     # 平仓中
     CLOSED = "closed"       # 已平仓
+
+
+# ==================== 高级策略数据类 ====================
+
+@dataclass
+class ScaleInLevel:
+    """分批加仓级别"""
+    percentage: float               # 加仓比例(相对于目标仓位的%)
+    trigger_price: float            # 触发价格
+    executed: bool = False          # 是否已执行
+    executed_size: float = 0.0      # 已执行数量
+    order_id: Optional[str] = None  # 订单ID
+
+
+@dataclass
+class TakeProfitLevel:
+    """分批止盈级别"""
+    percentage: float               # 平仓比例(相对于当前仓位的%)
+    target_price: float             # 目标价格
+    executed: bool = False          # 是否已执行
+    executed_size: float = 0.0      # 已执行数量
+    order_id: Optional[str] = None  # 订单ID
 
 
 # ==================== 数据类 ====================
@@ -44,6 +67,27 @@ class Position:
     stop_loss: Optional[float] = None       # 止损价
     take_profit: Optional[float] = None     # 止盈价
     trailing_stop: Optional[float] = None   # 移动止损（百分比）
+
+    # 高级策略 - 试仓
+    is_test_position: bool = False          # 是否试仓
+    test_size: Optional[float] = None       # 试仓数量
+    test_start_time: Optional[datetime] = None  # 试仓开始时间
+    test_duration_minutes: int = 10         # 试仓持续时间(分钟)
+    test_profit_threshold: float = 2.0      # 试仓盈利阈值(%)
+    target_size: Optional[float] = None     # 目标完整仓位
+
+    # 高级策略 - 分批加仓
+    scale_in_levels: List[ScaleInLevel] = field(default_factory=list)
+
+    # 高级策略 - 分批止盈
+    take_profit_levels: List[TakeProfitLevel] = field(default_factory=list)
+
+    # 高级策略 - 追踪止损
+    trailing_stop_activated: bool = False   # 追踪止损是否已激活
+    trailing_stop_distance: Optional[float] = None  # 追踪距离(%)
+    trailing_stop_activation_price: Optional[float] = None  # 激活价格
+    highest_price: Optional[float] = None   # 最高价(用于追踪止损)
+    lowest_price: Optional[float] = None    # 最低价(用于空头追踪止损)
 
     # 盈亏
     unrealized_pnl: float = 0.0             # 未实现盈亏
@@ -802,6 +846,422 @@ class PositionManager:
 
         return results
 
+    # ==================== 高级策略方法 ====================
+
+    def open_test_position(
+        self,
+        signal: Dict[str, Any],
+        test_percentage: float = 3.0,
+        test_duration_minutes: int = 10,
+        profit_threshold: float = 2.0
+    ) -> PositionResult:
+        """
+        开启试仓策略
+
+        Args:
+            signal: 交易信号
+            test_percentage: 试仓资金比例(%)
+            test_duration_minutes: 试仓观察时间(分钟)
+            profit_threshold: 盈利阈值(%),超过则继续加仓
+
+        Returns:
+            PositionResult: 试仓结果
+        """
+        try:
+            symbol = signal['symbol']
+
+            self.logger.info(
+                f"开启试仓 - {symbol}, "
+                f"资金比例={test_percentage}%, "
+                f"观察时长={test_duration_minutes}分钟, "
+                f"阈值={profit_threshold}%"
+            )
+
+            # 1. 计算试仓大小
+            account_state = self.exchange.get_account_state()
+            balance = account_state.equity
+            entry_price = signal['entry_price']
+
+            test_value = balance * (test_percentage / 100.0)
+            test_size = test_value / entry_price
+
+            # 2. 创建试仓信号
+            test_signal = signal.copy()
+            test_signal['position_size'] = test_size
+            test_signal['_is_test_position'] = True
+            test_signal['_test_percentage'] = test_percentage
+            test_signal['_test_duration_minutes'] = test_duration_minutes
+            test_signal['_profit_threshold'] = profit_threshold
+
+            # 3. 开仓
+            result = self.open_position(test_signal)
+
+            if result.success and result.position:
+                # 标记为试仓
+                position = result.position
+                position.is_test_position = True
+                position.status = PositionStatus.TESTING
+                position.test_size = test_size
+                position.test_start_time = datetime.utcnow()
+                position.test_duration_minutes = test_duration_minutes
+                position.test_profit_threshold = profit_threshold
+                position.target_size = signal.get('position_size', test_size)
+
+                self.logger.info(
+                    f"试仓开启成功 - {symbol}, "
+                    f"试仓={test_size:.4f}, "
+                    f"目标={position.target_size:.4f}"
+                )
+
+            return result
+
+        except Exception as e:
+            self.logger.error(f"开启试仓失败: {e}", exc_info=True)
+            return PositionResult(
+                success=False,
+                message=f"开启试仓异常: {str(e)}"
+            )
+
+    def setup_scale_in_levels(
+        self,
+        symbol: str,
+        base_price: float,
+        levels: List[Tuple[float, float]]
+    ) -> bool:
+        """
+        设置分批加仓级别
+
+        Args:
+            symbol: 交易对
+            base_price: 基准价格
+            levels: 加仓级别列表 [(加仓比例%, 回撤%)]
+                例如: [(30, 2), (30, 4), (20, 6), (20, 8)]
+                表示: 回撤2%加仓30%, 回撤4%加仓30%...
+
+        Returns:
+            是否设置成功
+        """
+        try:
+            position = self.get_position(symbol)
+            if not position:
+                self.logger.error(f"{symbol} 没有持仓,无法设置加仓")
+                return False
+
+            position.scale_in_levels = []
+
+            for percentage, pullback in levels:
+                # 计算触发价格
+                if position.is_long:
+                    trigger_price = base_price * (1 - pullback / 100.0)
+                else:
+                    trigger_price = base_price * (1 + pullback / 100.0)
+
+                level = ScaleInLevel(
+                    percentage=percentage,
+                    trigger_price=trigger_price
+                )
+                position.scale_in_levels.append(level)
+
+            self.logger.info(
+                f"分批加仓已设置 - {symbol}, "
+                f"{len(levels)}个级别, "
+                f"基准价=${base_price:.2f}"
+            )
+
+            return True
+
+        except Exception as e:
+            self.logger.error(f"设置分批加仓失败: {e}", exc_info=True)
+            return False
+
+    def setup_take_profit_levels(
+        self,
+        symbol: str,
+        levels: List[Tuple[float, float]]
+    ) -> bool:
+        """
+        设置分批止盈级别
+
+        Args:
+            symbol: 交易对
+            levels: 止盈级别列表 [(平仓比例%, 涨幅%)]
+                例如: [(25, 5), (30, 10), (25, 15), (20, 20)]
+                表示: 涨5%平25%, 涨10%平30%...
+
+        Returns:
+            是否设置成功
+        """
+        try:
+            position = self.get_position(symbol)
+            if not position:
+                self.logger.error(f"{symbol} 没有持仓,无法设置止盈")
+                return False
+
+            position.take_profit_levels = []
+            entry_price = position.entry_price
+
+            for percentage, gain in levels:
+                # 计算目标价格
+                if position.is_long:
+                    target_price = entry_price * (1 + gain / 100.0)
+                else:
+                    target_price = entry_price * (1 - gain / 100.0)
+
+                level = TakeProfitLevel(
+                    percentage=percentage,
+                    target_price=target_price
+                )
+                position.take_profit_levels.append(level)
+
+            self.logger.info(
+                f"分批止盈已设置 - {symbol}, "
+                f"{len(levels)}个级别, "
+                f"入场价=${entry_price:.2f}"
+            )
+
+            return True
+
+        except Exception as e:
+            self.logger.error(f"设置分批止盈失败: {e}", exc_info=True)
+            return False
+
+    def setup_trailing_stop(
+        self,
+        symbol: str,
+        trailing_distance: float = 3.0,
+        activation_gain: float = 5.0
+    ) -> bool:
+        """
+        设置追踪止损
+
+        Args:
+            symbol: 交易对
+            trailing_distance: 追踪距离(%)
+            activation_gain: 激活盈利阈值(%)
+
+        Returns:
+            是否设置成功
+        """
+        try:
+            position = self.get_position(symbol)
+            if not position:
+                self.logger.error(f"{symbol} 没有持仓,无法设置追踪止损")
+                return False
+
+            entry_price = position.entry_price
+
+            # 计算激活价格
+            if position.is_long:
+                activation_price = entry_price * (1 + activation_gain / 100.0)
+            else:
+                activation_price = entry_price * (1 - activation_gain / 100.0)
+
+            position.trailing_stop_distance = trailing_distance
+            position.trailing_stop_activation_price = activation_price
+            position.highest_price = position.current_price
+            position.lowest_price = position.current_price
+
+            self.logger.info(
+                f"追踪止损已设置 - {symbol}, "
+                f"距离={trailing_distance}%, "
+                f"激活价=${activation_price:.2f}"
+            )
+
+            return True
+
+        except Exception as e:
+            self.logger.error(f"设置追踪止损失败: {e}", exc_info=True)
+            return False
+
+    def _evaluate_test_position(self, position: Position) -> Optional[str]:
+        """
+        评估试仓结果
+
+        Args:
+            position: 试仓仓位
+
+        Returns:
+            决策: "continue"(继续加仓) / "close"(平仓退出) / None(继续观察)
+        """
+        if not position.is_test_position or not position.test_start_time:
+            return None
+
+        elapsed = (datetime.utcnow() - position.test_start_time).total_seconds() / 60.0
+        pnl_percent = position.unrealized_pnl_percent
+
+        # 盈利达到阈值,立即继续
+        if pnl_percent >= position.test_profit_threshold:
+            self.logger.info(
+                f"✅ 试仓成功 - {position.symbol}, "
+                f"盈利={pnl_percent:.2f}%, "
+                f"阈值={position.test_profit_threshold}%"
+            )
+            return "continue"
+
+        # 时间到,检查最终结果
+        if elapsed >= position.test_duration_minutes:
+            if pnl_percent > 0:
+                self.logger.info(
+                    f"✅ 试仓通过 - {position.symbol}, "
+                    f"盈利={pnl_percent:.2f}%"
+                )
+                return "continue"
+            else:
+                self.logger.warning(
+                    f"❌ 试仓失败 - {position.symbol}, "
+                    f"亏损={pnl_percent:.2f}%"
+                )
+                return "close"
+
+        return None
+
+    def _check_scale_in_triggers(self, position: Position, current_price: float) -> None:
+        """检查分批加仓触发"""
+        if not position.scale_in_levels:
+            return
+
+        for level in position.scale_in_levels:
+            if level.executed:
+                continue
+
+            # 检查是否达到触发价格
+            should_trigger = False
+            if position.is_long:
+                should_trigger = current_price <= level.trigger_price
+            else:
+                should_trigger = current_price >= level.trigger_price
+
+            if should_trigger:
+                try:
+                    # 计算加仓数量
+                    target_size = position.target_size or position.size
+                    add_size = target_size * (level.percentage / 100.0)
+
+                    self.logger.info(
+                        f"🔺 触发加仓 - {position.symbol}, "
+                        f"比例={level.percentage}%, "
+                        f"触发价=${level.trigger_price:.2f}, "
+                        f"当前价=${current_price:.2f}"
+                    )
+
+                    # 执行加仓
+                    result = self.add_to_position(position.symbol, add_size)
+
+                    if result.success:
+                        level.executed = True
+                        level.executed_size = add_size
+                        level.order_id = result.order_id
+
+                        self.logger.info(
+                            f"✅ 加仓成功 - {position.symbol}, "
+                            f"数量={add_size:.4f}"
+                        )
+
+                except Exception as e:
+                    self.logger.error(f"执行加仓失败 {position.symbol}: {e}")
+
+    def _check_take_profit_level_triggers(self, position: Position, current_price: float) -> None:
+        """检查分批止盈触发"""
+        if not position.take_profit_levels:
+            return
+
+        for level in position.take_profit_levels:
+            if level.executed:
+                continue
+
+            # 检查是否达到目标价格
+            should_trigger = False
+            if position.is_long:
+                should_trigger = current_price >= level.target_price
+            else:
+                should_trigger = current_price <= level.target_price
+
+            if should_trigger:
+                try:
+                    # 计算平仓数量
+                    close_size = position.size * (level.percentage / 100.0)
+
+                    self.logger.info(
+                        f"💰 触发止盈 - {position.symbol}, "
+                        f"比例={level.percentage}%, "
+                        f"目标价=${level.target_price:.2f}, "
+                        f"当前价=${current_price:.2f}"
+                    )
+
+                    # 执行部分平仓
+                    result = self.reduce_position(position.symbol, close_size)
+
+                    if result.success:
+                        level.executed = True
+                        level.executed_size = close_size
+                        level.order_id = result.order_id
+
+                        self.logger.info(
+                            f"✅ 止盈成功 - {position.symbol}, "
+                            f"平仓={close_size:.4f}"
+                        )
+
+                except Exception as e:
+                    self.logger.error(f"执行止盈失败 {position.symbol}: {e}")
+
+    def _check_trailing_stop_trigger(self, position: Position, current_price: float) -> None:
+        """检查追踪止损触发"""
+        if not position.trailing_stop_distance or not position.trailing_stop_activation_price:
+            return
+
+        # 更新最高/最低价
+        if position.is_long:
+            if position.highest_price is None or current_price > position.highest_price:
+                position.highest_price = current_price
+
+            # 检查是否激活
+            if current_price >= position.trailing_stop_activation_price:
+                if not position.trailing_stop_activated:
+                    position.trailing_stop_activated = True
+                    self.logger.info(
+                        f"🎯 追踪止损已激活 - {position.symbol}, "
+                        f"激活价=${position.trailing_stop_activation_price:.2f}"
+                    )
+
+                # 计算追踪止损价
+                stop_price = position.highest_price * (1 - position.trailing_stop_distance / 100.0)
+
+                # 检查是否触发
+                if current_price <= stop_price:
+                    self.logger.info(
+                        f"🛑 追踪止损触发 - {position.symbol}, "
+                        f"最高价=${position.highest_price:.2f}, "
+                        f"当前价=${current_price:.2f}, "
+                        f"止损价=${stop_price:.2f}"
+                    )
+                    self.close_position(position.symbol, reason="追踪止损触发")
+
+        else:  # 空头
+            if position.lowest_price is None or current_price < position.lowest_price:
+                position.lowest_price = current_price
+
+            # 检查是否激活
+            if current_price <= position.trailing_stop_activation_price:
+                if not position.trailing_stop_activated:
+                    position.trailing_stop_activated = True
+                    self.logger.info(
+                        f"🎯 追踪止损已激活 - {position.symbol}, "
+                        f"激活价=${position.trailing_stop_activation_price:.2f}"
+                    )
+
+                # 计算追踪止损价
+                stop_price = position.lowest_price * (1 + position.trailing_stop_distance / 100.0)
+
+                # 检查是否触发
+                if current_price >= stop_price:
+                    self.logger.info(
+                        f"🛑 追踪止损触发 - {position.symbol}, "
+                        f"最低价=${position.lowest_price:.2f}, "
+                        f"当前价=${current_price:.2f}, "
+                        f"止损价=${stop_price:.2f}"
+                    )
+                    self.close_position(position.symbol, reason="追踪止损触发")
+
     def sync_positions(self) -> Tuple[int, int]:
         """
         同步持仓状态（从交易所）
@@ -1013,19 +1473,61 @@ class PositionManager:
                     time.sleep(self.check_interval)
                     continue
 
-                # 获取开仓列表
-                open_positions = self.get_open_positions()
+                # 获取开仓列表(包括试仓)
+                all_positions = [p for p in self.positions.values() if p.is_open or p.status == PositionStatus.TESTING]
 
-                if not open_positions:
+                if not all_positions:
                     time.sleep(self.check_interval)
                     continue
 
-                # 检查止损
+                # 遍历每个仓位进行检查
+                for position in all_positions:
+                    try:
+                        # 获取当前价格
+                        market_data = self._get_market_data(position.symbol)
+                        current_price = market_data.get('last_price', 0)
+
+                        if current_price == 0:
+                            continue
+
+                        # 更新盈亏
+                        position.update_pnl(current_price)
+
+                        # 1. 试仓评估
+                        if position.status == PositionStatus.TESTING:
+                            decision = self._evaluate_test_position(position)
+                            if decision == "continue":
+                                # 试仓成功,转为正常仓位
+                                position.status = PositionStatus.OPEN
+                                position.is_test_position = False
+                                self.logger.info(f"试仓转为正式仓位 - {position.symbol}")
+                            elif decision == "close":
+                                # 试仓失败,平仓
+                                self.close_position(position.symbol, reason="试仓失败")
+                                continue
+
+                        # 2. 分批加仓检查
+                        if position.scale_in_levels:
+                            self._check_scale_in_triggers(position, current_price)
+
+                        # 3. 分批止盈检查
+                        if position.take_profit_levels:
+                            self._check_take_profit_level_triggers(position, current_price)
+
+                        # 4. 追踪止损检查
+                        if position.trailing_stop_distance:
+                            self._check_trailing_stop_trigger(position, current_price)
+
+                    except Exception as e:
+                        self.logger.error(f"检查仓位 {position.symbol} 失败: {e}")
+
+                # 5. 检查传统止损
+                open_positions = self.get_open_positions()
                 sl_results = self.check_stop_loss(open_positions)
                 if sl_results:
                     self.logger.info(f"自动止损: {len(sl_results)} 个仓位")
 
-                # 检查止盈
+                # 6. 检查传统止盈
                 tp_results = self.check_take_profit(open_positions)
                 if tp_results:
                     self.logger.info(f"自动止盈: {len(tp_results)} 个仓位")
